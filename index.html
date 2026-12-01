@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#101820">
+  <title>Zona de Treino</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #101820; color: white; font-family: system-ui, sans-serif;
+      touch-action: none; user-select: none;
+    }
+    #game { display: block; width: 100vw; height: 100vh; }
+    #hud {
+      position: fixed; inset: 10px 12px auto; display: flex;
+      justify-content: space-between; align-items: flex-start;
+      pointer-events: none; gap: 8px; z-index: 2;
+    }
+    .panel {
+      background: #071018d9; border: 1px solid #ffffff27;
+      border-radius: 12px; padding: 8px 12px; font-size: 14px;
+    }
+    #help { position: fixed; top: 64px; left: 12px; pointer-events: none; }
+    #controls { position: fixed; inset: auto 0 14px; height: 145px; pointer-events: none; }
+    #pad {
+      position: absolute; left: 18px; bottom: 0; width: 142px; height: 142px;
+      pointer-events: auto;
+    }
+    .key {
+      position: absolute; width: 46px; height: 46px; border: 1px solid #ffffff50;
+      border-radius: 14px; background: #101820bb; color: white;
+      font-size: 22px; font-weight: bold; touch-action: none;
+    }
+    #up { left: 48px; top: 0; }
+    #left { left: 0; top: 48px; }
+    #down { left: 48px; top: 48px; }
+    #right { left: 96px; top: 48px; }
+    #fire {
+      position: absolute; right: 22px; bottom: 12px; width: 90px; height: 90px;
+      border-radius: 50%; border: 2px solid #ffb348;
+      background: #d94b27dd; color: white; font-weight: 800;
+      font-size: 16px; pointer-events: auto; touch-action: none;
+    }
+    #restart {
+      pointer-events: auto; border: 0; border-radius: 8px; padding: 8px 12px;
+      color: white; background: #197c78; font-weight: 700;
+    }
+    @media (min-width: 800px) {
+      #controls { opacity: .55; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="panel">❤️ <span id="health">100</span>　🎯 Bots: <span id="bots">0</span>　Pontos: <span id="score">0</span></div>
+    <button id="restart">Reiniciar</button>
+  </div>
+  <div id="help" class="panel">Treino offline · WASD/setas para mover · Espaço para atirar</div>
+  <div id="controls">
+    <div id="pad">
+      <button class="key" id="up" aria-label="Cima">▲</button>
+      <button class="key" id="left" aria-label="Esquerda">◀</button>
+      <button class="key" id="down" aria-label="Baixo">▼</button>
+      <button class="key" id="right" aria-label="Direita">▶</button>
+    </div>
+    <button id="fire">ATIRAR</button>
+  </div>
+
+  <script>
+  (() => {
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const ui = {
+      health: document.getElementById("health"),
+      bots: document.getElementById("bots"),
+      score: document.getElementById("score")
+    };
+
+    let w, h, player, enemies, bullets, particles, score, lastShot, gameOver;
+    const keys = new Set();
+    const held = new Set();
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+    function resize() {
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      w = innerWidth; h = innerHeight;
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      canvas.style.width = w + "px";
+      canvas.style.height = h + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (player) {
+        player.x = clamp(player.x, 24, w - 24);
+        player.y = clamp(player.y, 24, h - 24);
+      }
+    }
+
+    function spawnEnemy() {
+      const side = Math.floor(Math.random() * 4);
+      const margin = 28;
+      let x = side === 0 ? margin : side === 1 ? w - margin : rand(margin, w - margin);
+      let y = side === 2 ? margin : side === 3 ? h - margin : rand(margin, h - margin);
+      if (Math.hypot(x - player.x, y - player.y) < 150) {
+        x = clamp(x + 180, margin, w - margin);
+        y = clamp(y + 120, margin, h - margin);
+      }
+      enemies.push({ x, y, r: 14, hp: 2, speed: rand(28, 43), hit: 0 });
+    }
+
+    function reset() {
+      player = { x: w / 2, y: h / 2, r: 15, hp: 100, speed: 205, invuln: 0 };
+      enemies = []; bullets = []; particles = [];
+      score = 0; lastShot = 0; gameOver = false;
+      for (let i = 0; i < 5; i++) spawnEnemy();
+    }
+
+    function nearestEnemy() {
+      let best = null, dist = Infinity;
+      for (const e of enemies) {
+        const d = Math.hypot(e.x - player.x, e.y - player.y);
+        if (d < dist) { best = e; dist = d; }
+      }
+      return best;
+    }
+
+    function shoot(now) {
+      if (now - lastShot < 260 || gameOver) return;
+      const target = nearestEnemy();
+      if (!target) return;
+      lastShot = now;
+      const a = Math.atan2(target.y - player.y, target.x - player.x);
+      bullets.push({
+        x: player.x + Math.cos(a) * 18, y: player.y + Math.sin(a) * 18,
+        vx: Math.cos(a) * 510, vy: Math.sin(a) * 510, life: 1.15
+      });
+    }
+
+    function update(dt, now) {
+      if (gameOver) return;
+      let dx = (keys.has("ArrowRight") || keys.has("d") || held.has("right") ? 1 : 0)
+             - (keys.has("ArrowLeft") || keys.has("a") || held.has("left") ? 1 : 0);
+      let dy = (keys.has("ArrowDown") || keys.has("s") || held.has("down") ? 1 : 0)
+             - (keys.has("ArrowUp") || keys.has("w") || held.has("up") ? 1 : 0);
+      const len = Math.hypot(dx, dy) || 1;
+      player.x = clamp(player.x + dx / len * player.speed * dt, 20, w - 20);
+      player.y = clamp(player.y + dy / len * player.speed * dt, 20, h - 20);
+
+      if (keys.has(" ") || held.has("fire")) shoot(now);
+
+      for (const e of enemies) {
+        const a = Math.atan2(player.y - e.y, player.x - e.x);
+        e.x += Math.cos(a) * e.speed * dt;
+        e.y += Math.sin(a) * e.speed * dt;
+        e.hit = Math.max(0, e.hit - dt);
+        if (Math.hypot(player.x - e.x, player.y - e.y) < player.r + e.r && player.invuln <= 0) {
+          player.hp = Math.max(0, player.hp - 10);
+          player.invuln = .55;
+          if (player.hp <= 0) gameOver = true;
+        }
+      }
+      player.invuln = Math.max(0, player.invuln - dt);
+
+      for (const b of bullets) {
+        b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+        for (const e of enemies) {
+          if (e.hp > 0 && Math.hypot(b.x - e.x, b.y - e.y) < e.r + 5) {
+            e.hp--; e.hit = .12; b.life = 0;
+            if (e.hp <= 0) {
+              score++;
+              for (let i = 0; i < 7; i++)
+                particles.push({ x: e.x, y: e.y, vx: rand(-70,70), vy: rand(-70,70), life: .35 });
+            }
+            break;
+          }
+        }
+      }
+      bullets = bullets.filter(b => b.life > 0 && b.x > 0 && b.x < w && b.y > 0 && b.y < h);
+      enemies = enemies.filter(e => e.hp > 0);
+      for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+      particles = particles.filter(p => p.life > 0);
+      if (enemies.length < 5) spawnEnemy();
+
+      ui.health.textContent = player.hp;
+      ui.bots.textContent = enemies.length;
+      ui.score.textContent = score;
+    }
+
+    function draw() {
+      ctx.fillStyle = "#263b32"; ctx.fillRect(0, 0, w, h);
+      const grid = 44;
+      ctx.strokeStyle = "#ffffff0b"; ctx.lineWidth = 1;
+      for (let x = 0; x < w; x += grid) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+      }
+      for (let y = 0; y < h; y += grid) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+      }
+
+      // Marcas decorativas da arena
+      ctx.strokeStyle = "#d4df9b30"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(w / 2, h / 2, Math.min(w, h) * .32, 0, Math.PI * 2); ctx.stroke();
+
+      for (const b of bullets) {
+        ctx.fillStyle = "#ffe58a"; ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI * 2); ctx.fill();
+      }
+      for (const e of enemies) {
+        ctx.fillStyle = e.hit ? "#fff2a8" : "#d85d48";
+        ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#271b1a"; ctx.fillRect(e.x - 10, e.y - 23, 20, 4);
+        ctx.fillStyle = "#e6bd68"; ctx.fillRect(e.x - 10, e.y - 23, e.hp * 10, 4);
+      }
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life / .35);
+        ctx.fillStyle = "#ffd166"; ctx.fillRect(p.x, p.y, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+
+      const target = nearestEnemy();
+      if (target) {
+        const a = Math.atan2(target.y - player.y, target.x - player.x);
+        ctx.strokeStyle = "#ffffff80"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(player.x, player.y);
+        ctx.lineTo(player.x + Math.cos(a) * 23, player.y + Math.sin(a) * 23); ctx.stroke();
+      }
+      ctx.fillStyle = player.invuln > 0 ? "#a8e4ff" : "#49b7d1";
+      ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#e7ffff"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2); ctx.stroke();
+
+      if (gameOver) {
+        ctx.fillStyle = "#061018c9"; ctx.fillRect(0, 0, w, h);
+        ctx.textAlign = "center"; ctx.fillStyle = "white";
+        ctx.font = "bold 30px system-ui"; ctx.fillText("TREINO ENCERRADO", w / 2, h / 2 - 12);
+        ctx.font = "16px system-ui"; ctx.fillText("Toque em Reiniciar para jogar novamente", w / 2, h / 2 + 20);
+      }
+    }
+
+    let previous = 0;
+    function frame(now) {
+      const dt = Math.min((now - previous) / 1000 || 0, .04);
+      previous = now;
+      update(dt, now); draw();
+      requestAnimationFrame(frame);
+    }
+
+    document.addEventListener("keydown", e => {
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      keys.add(key);
+      if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"," "].includes(key)) e.preventDefault();
+    });
+    document.addEventListener("keyup", e => {
+      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      keys.delete(key);
+    });
+
+    for (const id of ["up", "down", "left", "right", "fire"]) {
+      const el = document.getElementById(id);
+      el.addEventListener("pointerdown", e => {
+        e.preventDefault(); held.add(id); el.setPointerCapture(e.pointerId);
+      });
+      const release = e => { e.preventDefault(); held.delete(id); };
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
+      el.addEventListener("lostpointercapture", () => held.delete(id));
+    }
+    document.getElementById("restart").addEventListener("click", reset);
+    addEventListener("resize", resize);
+    resize(); reset(); requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>
